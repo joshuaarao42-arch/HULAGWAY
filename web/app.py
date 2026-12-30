@@ -1,7 +1,9 @@
+import hashlib
 import io
 import os
 import re
 import secrets
+import time
 import zipfile
 from datetime import datetime, timezone
 from functools import wraps
@@ -59,6 +61,12 @@ def ensure_schema():
                 ON hulagway_history(user_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS hulagway_history_created_at
                 ON hulagway_history(created_at);
+            CREATE TABLE IF NOT EXISTS hulagway_rate_limits (
+                bucket TEXT NOT NULL,
+                window_start BIGINT NOT NULL,
+                hits INTEGER NOT NULL,
+                PRIMARY KEY (bucket, window_start)
+            );
         """)
     SCHEMA_READY = True
 
@@ -75,6 +83,35 @@ def purge_expired_history(cur):
         DELETE FROM hulagway_history
         WHERE created_at < NOW() - INTERVAL '24 hours'
     """)
+
+
+def client_ip():
+    # Vercel sets this header itself; elsewhere a client could make it up.
+    if os.environ.get("VERCEL"):
+        forwarded = request.headers.get("x-vercel-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return request.remote_addr or "unknown"
+
+
+def rate_limited(scope, limit, window_seconds, subject=""):
+    """Count one attempt and report whether this visitor is over the limit.
+
+    Counts live in PostgreSQL because serverless instances share no memory.
+    Only a hash of the address and username is stored.
+    """
+    now = int(time.time())
+    window = now - now % window_seconds
+    bucket = hashlib.sha256(f"{scope}|{client_ip()}|{subject}".encode()).hexdigest()
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM hulagway_rate_limits WHERE window_start < %s", (now - 86400,))
+        cur.execute("""
+            INSERT INTO hulagway_rate_limits(bucket, window_start, hits) VALUES (%s, %s, 1)
+            ON CONFLICT (bucket, window_start)
+            DO UPDATE SET hits = hulagway_rate_limits.hits + 1
+            RETURNING hits
+        """, (bucket, window))
+        return cur.fetchone()[0] > limit
 
 
 def current_user():
@@ -129,6 +166,8 @@ def signup():
         return json_error("Username must be 3–24 characters using letters, numbers, or underscores.")
     if len(password) < 10 or len(password) > 128 or not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
         return json_error("Use a password of 10–128 characters with at least one letter and one number.")
+    if rate_limited("signup", 10, 3600):
+        return json_error("Too many new accounts from this connection. Please try again later.", 429)
     try:
         with db() as conn, conn.cursor() as cur:
             cur.execute(
@@ -149,6 +188,8 @@ def login():
     data = request.get_json(silent=True) or {}
     username = str(data.get("username", "")).strip()
     password = str(data.get("password", ""))
+    if rate_limited("login", 30, 900) or rate_limited("login_user", 10, 900, username):
+        return json_error("Too many sign-in attempts. Please wait 15 minutes and try again.", 429)
     with db() as conn, conn.cursor() as cur:
         cur.execute("SELECT id, password_hash FROM hulagway_users WHERE username=%s", (username,))
         row = cur.fetchone()
