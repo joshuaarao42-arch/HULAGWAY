@@ -189,8 +189,10 @@ def open_upload(file):
         if getattr(im, "n_frames", 1) > 1:
             im.seek(0)
         im.load()
-        im = ImageOps.exif_transpose(im)
-        return name, raw, im.copy()
+        fmt = im.format
+        result = ImageOps.exif_transpose(im).copy()
+        result.format = fmt  # Pillow drops the format when it copies an image.
+        return name, raw, result
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
         raise ValueError("This image is invalid, corrupted, or too large to process.")
 
