@@ -114,7 +114,10 @@ def me():
     if not row:
         session.clear()
         return jsonify(authenticated=False)
-    return jsonify(authenticated=True, username=row[0])
+    # The page keeps its token in memory only, so hand it back after a refresh.
+    if not session.get("csrf"):
+        session["csrf"] = secrets.token_urlsafe(24)
+    return jsonify(authenticated=True, username=row[0], csrf=session["csrf"])
 
 
 @app.post("/api/signup")
