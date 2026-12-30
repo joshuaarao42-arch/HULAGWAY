@@ -197,6 +197,16 @@ def open_upload(file):
         raise ValueError("This image is invalid, corrupted, or too large to process.")
 
 
+def unique_name(name, taken):
+    """Add _2, _3... so two uploads with the same name both survive in the ZIP."""
+    stem, ext = name.rsplit(".", 1)
+    candidate, n = name, 2
+    while candidate.lower() in taken:
+        candidate, n = f"{stem}_{n}.{ext}", n + 1
+    taken.add(candidate.lower())
+    return candidate
+
+
 def encode_image(im, fmt, quality, background):
     fmt = FORMATS.get(fmt.upper())
     if not fmt:
@@ -248,7 +258,7 @@ def process():
             raise ValueError("Enter width and height between 1 and 20,000 pixels.")
         output_format = request.form.get("format", "WEBP" if operation in {"compress", "optimize"} else "PNG")
         bg = (255, 255, 255)
-        outputs, rows = [], []
+        outputs, rows, taken = [], [], set()
         for file in files:
             name, raw, im = open_upload(file)
             original_dims = im.size
@@ -256,7 +266,7 @@ def process():
                 im.thumbnail((width, height), Image.Resampling.LANCZOS)
             payload, fmt = encode_image(im, output_format, quality, bg)
             ext = {"JPEG":"jpg","PNG":"png","WEBP":"webp","BMP":"bmp","TIFF":"tiff"}[fmt]
-            outname = f"{name.rsplit('.',1)[0]}_hulagway.{ext}"
+            outname = unique_name(f"{name.rsplit('.',1)[0]}_hulagway.{ext}", taken)
             outputs.append((outname, payload))
             rows.append({"filename":name,"output":outname,"before":len(raw),"after":len(payload),
                          "width":original_dims[0],"height":original_dims[1],
